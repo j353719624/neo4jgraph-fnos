@@ -1,15 +1,47 @@
 #!/usr/bin/env bash
-# 功能：卸载前停止 Neo4j。
-set -euo pipefail
-APP_NAME="${TRIM_APPNAME:-neo4jgraph}"
-PKGVAR="${TRIM_PKGVAR:-/vol2/@appdata/${APP_NAME}}"
-APPDEST="${TRIM_APPDEST:-/var/apps/${APP_NAME}/target}"
-LOG_FILE="${PKGVAR}/logs/app.log"
+# 功能：卸载前停止 Neo4j。完全自包含（执行时 target 目录可能已不可用）。
+# 飞牛卸载完应用后不会再帮应用收尾：这里必须确认进程真的退出，否则会留下占着
+# bolt 端口和数据目录的孤儿进程（表现为卸载后端口仍被占用、下次安装失败）。
+set -uo pipefail
 
-if [ -x "${APPDEST}/neo4j/bin/neo4j" ]; then
-  JAVA_HOME="${APPDEST}/neo4j/jre" NEO4J_HOME="${APPDEST}/neo4j" \
-    "${APPDEST}/neo4j/bin/neo4j" stop >> "$LOG_FILE" 2>&1 || true
+APP_NAME="${TRIM_APPNAME:-neo4jgraph}"
+APPDEST="${TRIM_APPDEST:-/var/apps/${APP_NAME}/target}"
+PKGVAR="${TRIM_PKGVAR:-/vol2/@appdata/${APP_NAME}}"
+LOG_FILE="${PKGVAR}/logs/app.log"
+NEO4J_HOME="${APPDEST}/neo4j"
+# 与 app/scripts/common.sh 的 PROC_RE 保持一致
+PROC_RE="/${APP_NAME}/neo4j/jre/bin/java .*org\.neo4j\.server\."
+
+log_msg() {
+    mkdir -p "${PKGVAR}/logs" 2>/dev/null || true
+    printf '%s - %s\n' "$(date '+%F %T')" "$1" >> "$LOG_FILE" 2>/dev/null || true
+}
+
+log_msg "uninstall_init: 停止 Neo4j"
+
+# 优雅停止：Neo4j 完成 checkpoint 后自行退出（数据落盘）
+if [[ -x "${NEO4J_HOME}/bin/neo4j" ]] && pgrep -f "$PROC_RE" >/dev/null 2>&1; then
+    JAVA_HOME="${NEO4J_HOME}/jre" NEO4J_HOME="${NEO4J_HOME}" \
+        timeout 120 "${NEO4J_HOME}/bin/neo4j" stop >> "${PKGVAR}/logs/launcher.log" 2>&1 || true
+fi
+
+# 校验：进程必须真的退出，否则补杀
+i=0
+while pgrep -f "$PROC_RE" >/dev/null 2>&1 && (( i < 30 )); do
+    sleep 1
+    i=$((i + 1))
+done
+if pgrep -f "$PROC_RE" >/dev/null 2>&1; then
+    log_msg "uninstall_init: Neo4j 未自行退出，强制结束"
+    pkill -9 -f "$PROC_RE" 2>/dev/null || true
+    sleep 1
 fi
 rm -f "${PKGVAR}/run/neo4j.pid" 2>/dev/null || true
-echo "uninstall_init: neo4j stopped"
+
+if pgrep -f "$PROC_RE" >/dev/null 2>&1; then
+    log_msg "uninstall_init: 警告，Neo4j 进程仍在运行"
+    echo "uninstall_init: WARN neo4j 仍在运行"
+else
+    echo "uninstall_init: neo4j stopped"
+fi
 exit 0
