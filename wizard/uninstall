@@ -1,0 +1,17 @@
+[
+  {
+    "stepTitle": "卸载选项",
+    "items": [
+      {
+        "type": "switch",
+        "field": "wizard_remove_data",
+        "label": "同时删除图数据",
+        "initValue": "false"
+      },
+      {
+        "type": "tips",
+        "helpText": "不勾选时图数据库文件保留在应用数据卷（/vol2/@appdata/neo4jgraph/data），重新安装后可继续使用；勾选后图数据将被永久删除且无法恢复。WeKnora 的 GraphRAG 依赖本图数据库，删除后需重新触发全量构建。"
+      }
+    ]
+  }
+]
