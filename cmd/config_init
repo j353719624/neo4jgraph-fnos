@@ -1,3 +1,38 @@
 #!/usr/bin/env bash
-# config_init：本应用暂无可在线变更的配置项（端口/内存通过重装向导调整）。
+# 功能：应用设置保存前校验。端口必须是 1024-65535 的整数，且不能被其他程序占用
+#       （仍用当前端口不算冲突）。完全自包含。
+set -euo pipefail
+
+APP_NAME="${TRIM_APPNAME:-neo4jgraph}"
+PKGETC="${TRIM_PKGETC:-/vol2/@appconf/${APP_NAME}}"
+
+fail() {
+    printf '%s\n' "$1" > "${TRIM_TEMP_LOGFILE:-/dev/null}" 2>/dev/null || true
+    printf '%s\n' "$1" >&2
+    exit 1
+}
+
+is_uint() {
+    [[ "${1:-}" =~ ^[0-9]+$ ]]
+}
+
+port="${wizard_bolt_port:-}"
+heap="${wizard_heap_mb:-}"
+cache="${wizard_pagecache_mb:-}"
+# 未保存过设置时为空（命令必须永不失败：本脚本处于 set -e -o pipefail 之下）
+current_port="$({ sed -n 's/^NEO4J_BOLT_PORT=//p' "${PKGETC}/neo4j.env" 2>/dev/null || true; } | head -n 1)"
+
+if ! is_uint "$port" || (( 10#$port < 1024 || 10#$port > 65535 )); then
+    fail "bolt 端口必须是 1024-65535 的整数，当前：${port:-空}"
+fi
+if [[ -n "$heap" ]] && (! is_uint "$heap" || (( 10#$heap < 128 ))); then
+    fail "JVM 堆内存必须是不少于 128 的整数（MB），当前：${heap}"
+fi
+if [[ -n "$cache" ]] && (! is_uint "$cache" || (( 10#$cache < 64 ))); then
+    fail "页缓存必须是不少于 64 的整数（MB），当前：${cache}"
+fi
+if [[ "$port" != "$current_port" ]] \
+   && [[ -n "$(ss -Hltn 2>/dev/null | awk -v p=":${port}" '$4 ~ p"$"' || true)" ]]; then
+    fail "bolt 端口 ${port} 已被其他程序占用，请更换"
+fi
 exit 0
