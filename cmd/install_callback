@@ -1,92 +1,167 @@
 #!/usr/bin/env bash
-# 功能：安装后初始化。解压发行包、生成托管配置、设初始密码、启动并冒烟。
+# 功能：安装后初始化。解压发行包、恢复或初始化数据、生成配置、按向导设置账号密码、启动并验证。
+#
+# 数据来源（按顺序）：
+#   1. 数据目录已有库（卸载时选择保留数据）：直接沿用。
+#   2. 数据目录为空、但共享目录里有安装前快照（上一次安装失败被飞牛回滚清空）：认领快照。
+#   3. 都没有：全新初始化。
+# 密码规则：以本次向导填写的密码为准。
+#   - 全新库：用它设置 neo4j 账号的初始密码；
+#   - 已有库且库内密码与向导不一致：重置为向导密码（WeKnora 等客户端需同步更新）；
+#   - 向导未提供密码（覆盖升级等场景）：沿用库内现有账号，不改密码。
+# 失败处理：报出真实原因（密码错误、端口被占、启动超时各自区分），并自行停掉已启动的
+#   进程——飞牛回滚不会结束进程，遗留的 java 会占着端口导致下次安装失败。
 set -euo pipefail
 
-# 诊断陷阱：无论成败，把安装错误日志留一份到 /tmp（回滚删不掉）
-trap 'cp -f "${TRIM_TEMP_LOGFILE:-/dev/null}" /tmp/neo4jgraph-cb-err.log 2>/dev/null; cp -rf "${PKGVAR:-/nonexistent}/logs" /tmp/neo4jgraph-logs-capture 2>/dev/null' EXIT
+source "${TRIM_APPDEST:-/var/apps/neo4jgraph/target}/scripts/common.sh"
 
-APP_NAME="${TRIM_APPNAME:-neo4jgraph}"
-APPDEST="${TRIM_APPDEST:-/var/apps/${APP_NAME}/target}"
-PKGVAR="${TRIM_PKGVAR:-/vol2/@appdata/${APP_NAME}}"
-PKGETC="${TRIM_PKGETC:-/vol2/@appconf/${APP_NAME}}"
-LOG_DIR="${PKGVAR}/logs"
-LOG_FILE="${LOG_DIR}/app.log"
-ERR_LOG="${LOG_DIR}/neo4j-admin.log"
-
-NEO4J_HOME="${APPDEST}/neo4j"
-JAVA_HOME="${NEO4J_HOME}/jre"
-
-APP_USER="${TRIM_USERNAME:-fnneo4j}"
-PORT="${wizard_bolt_port:-7687}"
+WIZ_PORT="${wizard_bolt_port:-}"
+WIZ_HEAP="${wizard_heap_mb:-}"
+WIZ_CACHE="${wizard_pagecache_mb:-}"
 PASSWORD="${wizard_password:-}"
-HEAP_MB="${wizard_heap_mb:-1024}"
-PAGECACHE_MB="${wizard_pagecache_mb:-512}"
+DATA_NEW=0
+AUTH_OFF=0
 
-log_msg() { mkdir -p "$LOG_DIR"; printf '%s - %s\n' "$(date '+%F %T')" "$1" >> "$LOG_FILE"; }
-fail() { log_msg "ERROR: $1"; printf '%s\n' "$1" > "${TRIM_TEMP_LOGFILE:-/dev/null}" 2>/dev/null || true; printf '%s\n' "$1" >&2; exit 1; }
+cleanup() {
+    local rc=$?
+    if (( rc != 0 )); then
+        log_msg "install_callback: 失败（rc=${rc}），停止已启动的进程"
+        kill_server 30 || true
+        # 中途失败时磁盘上的配置可能还处于免认证状态，必须改回开启认证
+        if (( AUTH_OFF )); then
+            write_conf "${NEO4J_BOLT_PORT:-7687}" "${NEO4J_HEAP_MB:-1024}" "${NEO4J_PAGECACHE_MB:-512}" true
+        fi
+    fi
+    rm -rf /tmp/neo4jgraph-logs-capture 2>/dev/null || true
+    cp -rf "${PKGVAR}/logs" /tmp/neo4jgraph-logs-capture 2>/dev/null || true
+}
+trap cleanup EXIT
+
+# 用给定密码登录。端口刚打开的头一两秒可能还握不上手，重试 3 次。
+verify_login() {
+    local pass="$1" i rc=1
+    for i in 1 2 3; do
+        if cypher "$pass" "RETURN 1 AS ok;"; then
+            rc=0
+            break
+        fi
+        sleep 2
+    done
+    return "$rc"
+}
+
+# 重置 neo4j 账号密码为向导密码。本版本 neo4j-admin 没有离线改密命令，做法是
+# “关认证启动 → ALTER USER → 恢复认证重启”，免认证实例只监听 127.0.0.1 且存活数秒。
+# 无论中途成败都会把认证改回开启，不会把免认证实例留在运行状态。
+reset_password() {
+    local newpass="$1" esc rc=0
+    esc="${newpass//\\/\\\\}"
+    esc="${esc//\'/\'\'}"
+    kill_server 90 || true
+    write_conf "$NEO4J_BOLT_PORT" "$NEO4J_HEAP_MB" "$NEO4J_PAGECACHE_MB" false
+    if bash "${APP_BASE}/cmd/main" start >> "$LAUNCHER_LOG" 2>&1; then
+        cypher "" "CREATE USER neo4j IF NOT EXISTS SET PASSWORD '${esc}' CHANGE NOT REQUIRED;
+ALTER USER neo4j SET PASSWORD '${esc}' CHANGE NOT REQUIRED;" || rc=1
+    else
+        log_msg "ERROR: 免认证模式启动失败"
+        rc=1
+    fi
+    kill_server 90 || true
+    write_conf "$NEO4J_BOLT_PORT" "$NEO4J_HEAP_MB" "$NEO4J_PAGECACHE_MB" true
+    bash "${APP_BASE}/cmd/main" start >> "$LAUNCHER_LOG" 2>&1 || rc=1
+    return "$rc"
+}
 
 log_msg "install_callback: 开始初始化"
 
 echo "== 解压 Neo4j 发行包 =="
-if [ ! -x "$NEO4J_HOME/bin/neo4j" ]; then
+# 发行包变了（升级、重新打包）、上次解压不完整、或目录根本不存在时重新解压，否则沿用
+ARCHIVE="${APPDEST}/neo4j.tar.gz"
+ARCHIVE_STAMP="${APPDEST}/.neo4j-archive.stamp"
+archive_sig() { stat -c '%s-%Y' "$ARCHIVE" 2>/dev/null || true; }
+tree_complete() {
+    [[ -x "$NEO4J_SCRIPT" && -x "$JAVA_HOME/bin/java" ]] \
+        && ls "${NEO4J_HOME}"/lib/neo4j-*.jar >/dev/null 2>&1 \
+        && ls "${NEO4J_HOME}"/plugins/apoc-*.jar >/dev/null 2>&1
+}
+if ! tree_complete || [[ "$(cat "$ARCHIVE_STAMP" 2>/dev/null || true)" != "$(archive_sig)" ]]; then
+  [[ -f "$ARCHIVE" ]] || fail "应用文件不完整：缺少 ${ARCHIVE}"
   TMP="${APPDEST}/.extract.$$"
-  rm -rf "$TMP"; mkdir -p "$TMP"
-  tar -xzf "${APPDEST}/neo4j.tar.gz" -C "$TMP"
-  SRC=$(find "$TMP" -maxdepth 1 -mindepth 1 -type d | head -1)
-  [ -x "$SRC/bin/neo4j" ] || fail "发行包内容不完整"
+  rm -rf "$TMP"
+  mkdir -p "$TMP"
+  tar -xzf "$ARCHIVE" -C "$TMP" || fail "Neo4j 发行包解压失败"
+  SRC="$(find "$TMP" -maxdepth 1 -mindepth 1 -type d 2>/dev/null | head -n 1 || true)"
+  [[ -x "${SRC}/bin/neo4j" && -x "${SRC}/jre/bin/java" ]] || fail "Neo4j 发行包内容不完整"
+  rm -rf "$NEO4J_HOME"
   mv "$SRC" "$NEO4J_HOME"
   rm -rf "$TMP"
+  archive_sig > "$ARCHIVE_STAMP"
+  tree_complete || fail "Neo4j 解压结果不完整（缺少 lib 或 APOC 插件）"
 fi
-chmod +x "$NEO4J_HOME/bin/"* 2>/dev/null || true
-chmod +x "$NEO4J_HOME/jre/bin/"* 2>/dev/null || true
+chmod +x "$NEO4J_HOME/bin/"* "$JAVA_HOME/bin/"* 2>/dev/null || true
 
-mkdir -p "${PKGVAR}/data" "${PKGVAR}/logs" "${PKGVAR}/run" "${PKGVAR}/import" "$PKGETC" "${NEO4J_HOME}/conf"
+echo "== 数据目录 =="
+mkdir -p "$PKGVAR"
+if ! data_initialized; then
+  if adopt_snapshot; then
+    log_msg "数据卷为空，沿用安装前快照中的数据"
+  else
+    DATA_NEW=1
+    log_msg "全新安装，初始化数据目录"
+    mkdir -p "${PKGVAR}/data"
+  fi
+fi
+
+# 设置：向导值优先，留空的项沿用已保存值（重装/升级保留数据时向导可能不带全部参数）
+NEO4J_BOLT_PORT="${WIZ_PORT:-$(env_get NEO4J_BOLT_PORT)}"
+NEO4J_HEAP_MB="${WIZ_HEAP:-$(env_get NEO4J_HEAP_MB)}"
+NEO4J_PAGECACHE_MB="${WIZ_CACHE:-$(env_get NEO4J_PAGECACHE_MB)}"
+NEO4J_BOLT_PORT="${NEO4J_BOLT_PORT:-7687}"
+NEO4J_HEAP_MB="${NEO4J_HEAP_MB:-1024}"
+NEO4J_PAGECACHE_MB="${NEO4J_PAGECACHE_MB:-512}"
+is_uint "$NEO4J_BOLT_PORT" && (( 10#${NEO4J_BOLT_PORT} >= 1024 && 10#${NEO4J_BOLT_PORT} <= 65535 )) \
+  || fail "bolt 端口必须是 1024-65535 的整数，当前值：${NEO4J_BOLT_PORT}"
+is_uint "$NEO4J_HEAP_MB" && (( 10#${NEO4J_HEAP_MB} >= 128 )) \
+  || fail "JVM 堆内存必须是不少于 128 的整数（MB），当前值：${NEO4J_HEAP_MB}"
+is_uint "$NEO4J_PAGECACHE_MB" && (( 10#${NEO4J_PAGECACHE_MB} >= 64 )) \
+  || fail "页缓存必须是不少于 64 的整数（MB），当前值：${NEO4J_PAGECACHE_MB}"
+# cmd/main 是独立进程，只认已保存的设置：先落盘再启动
+save_env "$NEO4J_BOLT_PORT" "$NEO4J_HEAP_MB" "$NEO4J_PAGECACHE_MB" "$PASSWORD"
 
 echo "== 生成托管配置 =="
-cat > "$NEO4J_HOME/conf/neo4j.conf" << EOF
-server.directories.data=${PKGVAR}/data
-server.directories.logs=${PKGVAR}/logs
-server.directories.run=${PKGVAR}/run
-server.directories.import=${PKGVAR}/import
-server.directories.plugins=${NEO4J_HOME}/plugins
-server.default_listen_address=127.0.0.1
-server.bolt.listen_address=127.0.0.1:${PORT}
-server.http.enabled=false
-server.memory.heap.max_size=${HEAP_MB}m
-server.memory.pagecache.size=${PAGECACHE_MB}m
-dbms.security.auth_enabled=true
-server.jvm.additional=-XX:+UseG1GC
-server.jvm.additional=-Djdk.tls.ephemeralDHKeySize=2048
-EOF
-chown -R "$APP_USER":"$APP_USER" "$NEO4J_HOME" "${PKGVAR}" 2>/dev/null || true
+write_conf "$NEO4J_BOLT_PORT" "$NEO4J_HEAP_MB" "$NEO4J_PAGECACHE_MB" true
 
-echo "== 设置初始密码 =="
-if [ ! -f "${PKGVAR}/data/dbms/auth.ini" ] && [ ! -f "${PKGVAR}/data/dbms/auth.db" ]; then
-  env JAVA_HOME="$JAVA_HOME" \
-    "$NEO4J_HOME/bin/neo4j-admin" dbms set-initial-password "$PASSWORD" >> "$ERR_LOG" 2>&1 \
-    || log_msg "初始密码设置跳过（可能已设置过）"
+if (( DATA_NEW )); then
+  echo "== 设置初始密码 =="
+  [[ -n "$PASSWORD" ]] || fail "向导未提供密码，无法初始化 Neo4j 账号"
+  env JAVA_HOME="$JAVA_HOME" NEO4J_HOME="$NEO4J_HOME" \
+    "$NEO4J_ADMIN" dbms set-initial-password "$PASSWORD" >> "$ERR_LOG" 2>&1 \
+    || fail "Neo4j 初始密码设置失败，请查看 ${ERR_LOG}"
 fi
 
 echo "== 启动 =="
-if ! bash "${APP_BASE:-/var/apps/${APP_NAME}}/cmd/main" start; then
-  fail "Neo4j 启动失败，请查看 ${LOG_FILE}"
-fi
+bash "${APP_BASE}/cmd/main" start \
+  || fail "Neo4j 启动失败（bolt ${NEO4J_BOLT_PORT} 未就绪或端口被占用），请查看 ${PKGVAR}/logs/neo4j.log"
 
-echo "== 冒烟：cypher 查询（bolt 就绪等待最多 40 秒） =="
-BOLT_OK=0
-for i in $(seq 1 20); do
-  sleep 2
-  if env JAVA_HOME="$JAVA_HOME" \
-    "$NEO4J_HOME/bin/cypher-shell" -a "bolt://127.0.0.1:${PORT}" -u neo4j -p "$PASSWORD" \
-    "RETURN 1 AS ok;" >> "$ERR_LOG" 2>&1; then
-    BOLT_OK=1
-    break
+echo "== 验证账号密码 =="
+if [[ -n "$PASSWORD" ]]; then
+  if ! verify_login "$PASSWORD"; then
+    (( DATA_NEW )) && fail "Neo4j 已启动，但用向导密码登录失败，请查看 ${ERR_LOG}"
+    # 已有库：库内是旧密码，与本次向导不一致 → 以向导为准重置
+    log_msg "库内密码与向导密码不一致，重置为向导密码"
+    AUTH_OFF=1
+    reset_password "$PASSWORD" || fail "Neo4j 密码重置失败，请查看 ${ERR_LOG}"
+    AUTH_OFF=0
+    verify_login "$PASSWORD" || fail "Neo4j 已启动，但密码重置后仍无法登录，请查看 ${ERR_LOG}"
   fi
-done
-if [ "$BOLT_OK" != "1" ]; then
-  fail "cypher 冒烟失败（40 秒内 bolt 未就绪）"
+else
+  SAVED_PASS="$(env_get NEO4J_PASSWORD)"
+  if [[ -n "$SAVED_PASS" ]] && ! verify_login "$SAVED_PASS"; then
+    log_msg "警告：库内密码与已保存的密码不一致（可能被手工修改过），本次未改动密码"
+  fi
 fi
 
+drop_snapshot
 log_msg "install_callback: 安装完成"
 echo "INSTALL-CALLBACK-DONE"
 exit 0
