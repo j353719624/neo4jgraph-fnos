@@ -1,86 +1,57 @@
 #!/usr/bin/env bash
 # 功能：应用运行控制。start / stop / status。
-# 说明：Neo4j 以 neo4j 脚本（daemon 模式）启停；数据与运行目录在应用数据卷。
+# 说明：Neo4j 以守护进程方式运行，停止时等待其完成 checkpoint 落盘。
+#       上次没停干净的遗留进程、端口被其他程序占用，都在这里处理，
+#       保证“停用→启用”“卸载→重装”可以反复做而不出现端口冲突。
 set -euo pipefail
 
-APP_NAME="${TRIM_APPNAME:-neo4jgraph}"
-APPDEST="${TRIM_APPDEST:-/var/apps/${APP_NAME}/target}"
-PKGVAR="${TRIM_PKGVAR:-/vol2/@appdata/${APP_NAME}}"
-ENV_FILE="${TRIM_PKGETC:-/vol2/@appconf/${APP_NAME}}/neo4j.env"
-
-NEO4J_HOME="${APPDEST}/neo4j"
-JAVA_HOME="${NEO4J_HOME}/jre"
-NEO4J_SCRIPT="${NEO4J_HOME}/bin/neo4j"
-NEO4J_ADMIN="${NEO4J_HOME}/bin/neo4j-admin"
-
-CONF="${NEO4J_HOME}/conf/neo4j.conf"
-PID_FILE="${PKGVAR}/run/neo4j.pid"
-LOG_FILE="${PKGVAR}/logs/launcher.log"
-
-# fallback pkgvar 子目录（appcenter 注入 TRIM_* 前/手工调试）
-mkdir -p "$PKGVAR/run" "$PKGVAR/logs" "${PKGVAR}/data" 2>/dev/null || true
-
-load_env() {
-  set -a
-  [ -f "$ENV_FILE" ] && . "$ENV_FILE"
-  set +a
-}
-
-is_running() {
-  local pf="${PKGVAR}/run/neo4j.pid"
-  [[ -f "$pf" ]] || return 1
-  local pid
-  pid="$(head -n 1 "$pf" 2>/dev/null | tr -cd '0-9')"
-  [[ -n "$pid" ]] || return 1
-  [[ "$(cat "/proc/${pid}/comm" 2>/dev/null || true)" == "java" ]] || return 1
-  kill -0 "$pid" 2>/dev/null
-}
-
-wait_bolt() {
-  local port="${1:-7687}" i=0
-  while (( i < 90 )); do
-    (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null && return 0
-    sleep 2
-    i=$((i+1))
-  done
-  return 1
-}
+source "${TRIM_APPDEST:-/var/apps/neo4jgraph/target}/scripts/common.sh"
 
 case "${1:-}" in
   start)
     load_env
     if is_running; then
-      log_msg() { echo "$(date '+%F %T') - $1" >> "$LOG_FILE"; }
-      echo "already running"
-      exit 0
+        # 已在运行：正在启动中的实例最多再等 60 秒
+        if wait_ready 60; then
+            echo "already running"
+            exit 0
+        fi
+        echo "Neo4j process is alive but bolt is not listening, restarting it"
+        kill_server 60 || fail "无响应的 Neo4j 进程无法结束，请查看 ${LOG_FILE}"
     fi
-    mkdir -p "${PKGVAR}/run" "${PKGVAR}/logs" "${PKGVAR}/data" "${PKGVAR}/import"
-    JAVA_HOME="$JAVA_HOME" \
-    NEO4J_HOME="$NEO4J_HOME" \
-      nohup "$NEO4J_SCRIPT" start >> "$LOG_FILE" 2>&1 &
-    # neo4j start 自身会 fork；等待 bolt 端口就绪
-    PORT="${wizard_bolt_port:-7687}"
-    if wait_bolt "$PORT"; then
-      echo "neo4j started on bolt $PORT"
-      exit 0
+    if port_in_use; then
+        fail "bolt 端口 $(bolt_port) 已被其他程序占用，请到应用设置中更换端口"
     fi
-    echo "neo4j failed to open bolt $PORT; see $LOG_FILE"
-    exit 1
+    [[ -x "$NEO4J_SCRIPT" ]] || fail "应用文件不完整：缺少 ${NEO4J_SCRIPT}"
+    [[ -f "$CONF" ]] || fail "缺少配置文件 ${CONF}，请重新安装应用"
+    mkdir -p "$PKGVAR/data" "$PKGVAR/run" "$LOG_DIR"
+    JAVA_HOME="$JAVA_HOME" NEO4J_HOME="$NEO4J_HOME" \
+        nohup "$NEO4J_SCRIPT" start >> "$LAUNCHER_LOG" 2>&1 &
+    if wait_ready 180; then
+        echo "neo4j started on bolt $(bolt_port)"
+        exit 0
+    fi
+    log_msg "ERROR: Neo4j 未能在 180 秒内监听 bolt 端口 $(bolt_port)"
+    kill_server 30 || true
+    fail "Neo4j 启动失败（180 秒内 bolt 端口未就绪），请查看 ${PKGVAR}/logs/neo4j.log"
     ;;
   stop)
     load_env
+    kill_server 90 || true
     if is_running; then
-      JAVA_HOME="$JAVA_HOME" NEO4J_HOME="$NEO4J_HOME" \
-        "$NEO4J_SCRIPT" stop >> "$LOG_FILE" 2>&1 || true
+        log_msg "ERROR: stop 之后 Neo4j 进程仍在运行"
+        echo "neo4j stop failed: process still alive"
+        exit 1
     fi
-    rm -f "$PID_FILE" 2>/dev/null || true
     echo "neo4j stopped"
     ;;
   status)
+    load_env
     is_running && exit 0
     exit 3
     ;;
   *)
+    echo "Usage: $0 {start|stop|status}" >&2
     exit 1
     ;;
 esac
