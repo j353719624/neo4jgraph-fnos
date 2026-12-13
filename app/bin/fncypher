@@ -1,2 +1,4 @@
 #!/bin/bash
+# 命令行 Cypher 客户端：fncypher 'MATCH (n) RETURN count(n);'（用法同 cypher-shell）
+export JAVA_HOME="$(cd "$(dirname "$0")/../neo4j/jre" 2>/dev/null && pwd)"
 exec "$(dirname "$0")/../neo4j/bin/cypher-shell" "$@"
