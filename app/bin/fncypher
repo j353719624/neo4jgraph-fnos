@@ -1,0 +1,2 @@
+#!/bin/bash
+exec "$(dirname "$0")/../neo4j/bin/cypher-shell" "$@"
