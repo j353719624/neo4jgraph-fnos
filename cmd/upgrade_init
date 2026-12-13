@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# upgrade_init：本应用暂无可在线变更的配置项（端口/内存通过重装向导调整）。
+exit 0
