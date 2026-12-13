@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# 功能：卸载前停止 Neo4j。
+set -euo pipefail
+APP_NAME="${TRIM_APPNAME:-neo4jgraph}"
+PKGVAR="${TRIM_PKGVAR:-/vol2/@appdata/${APP_NAME}}"
+APPDEST="${TRIM_APPDEST:-/var/apps/${APP_NAME}/target}"
+LOG_FILE="${PKGVAR}/logs/app.log"
+
+if [ -x "${APPDEST}/neo4j/bin/neo4j" ]; then
+  JAVA_HOME="${APPDEST}/neo4j/jre" NEO4J_HOME="${APPDEST}/neo4j" \
+    "${APPDEST}/neo4j/bin/neo4j" stop >> "$LOG_FILE" 2>&1 || true
+fi
+rm -f "${PKGVAR}/run/neo4j.pid" 2>/dev/null || true
+echo "uninstall_init: neo4j stopped"
+exit 0
