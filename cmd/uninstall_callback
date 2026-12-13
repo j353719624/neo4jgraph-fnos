@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# 功能：卸载后清理。仅当向导勾选“删除数据”时删除图数据。
+set -uo pipefail
+APP_NAME="${TRIM_APPNAME:-neo4jgraph}"
+PKGVAR="${TRIM_PKGVAR:-/vol2/@appdata/${APP_NAME}}"
+remove_data="$(printf '%s' "${wizard_remove_data:-false}" | tr 'A-Z' 'a-z')"
+
+case "$remove_data" in
+  true|1|yes|on)
+    rm -rf "${PKGVAR}/data" "${PKGVAR}/logs" "${PKGVAR}/run" "${PKGVAR}/import"
+    echo "uninstall_callback: 图数据已删除"
+    ;;
+  *)
+    echo "uninstall_callback: 数据已保留于 ${PKGVAR}/data"
+    ;;
+esac
+exit 0
