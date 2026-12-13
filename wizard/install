@@ -54,7 +54,7 @@
     "items": [
       {
         "type": "tips",
-        "helpText": "Neo4j 仅监听 127.0.0.1，bolt 地址为 bolt://127.0.0.1:端口。WeKnora 对接：在 WeKnora 的 .env 中 NEO4J_URI=bolt://127.0.0.1:端口、NEO4J_USERNAME=neo4j、NEO4J_PASSWORD=本向导密码，重启 WeKnora 即可。密码请使用字母数字组合，# 或 $ 等特殊字符可能被安装器截断。数据保存在应用数据卷，卸载默认保留。已内置 APOC Core 与 GenAI 插件（WeKnora GraphRAG 依赖 apoc.merge 系列过程）。"
+        "helpText": "Neo4j 仅监听 127.0.0.1，bolt 地址为 bolt://127.0.0.1:端口。WeKnora 对接：NEO4J_URI=bolt://127.0.0.1:端口、NEO4J_USERNAME=neo4j、NEO4J_PASSWORD=本向导密码。密码请只用字母数字，# 或 $ 等特殊字符会被安装器截断。重装（卸载时保留了数据）后密码以本次向导填写的为准，与旧库不一致会被重置，WeKnora 需同步修改 NEO4J_PASSWORD。安装失败被飞牛回滚不会丢数据：安装前会自动在共享目录 neo4jgraph/backup 留一份数据快照，下次安装自动恢复。已内置 APOC Core 与 GenAI 插件（WeKnora GraphRAG 依赖 apoc.merge 系列过程）。"
       }
     ]
   }
