@@ -1,3 +1,5 @@
 #!/usr/bin/env bash
-# upgrade_callback：本应用暂无可在线变更的配置项（端口/内存通过重装向导调整）。
-exit 0
+# 功能：覆盖升级的后置处理。与安装后初始化完全相同：解压新版本、沿用数据目录、
+#       按向导（未提供则沿用已保存值）同步设置与密码、启动并验证。
+#       upgrade_init 失败或升级中途失败导致数据卷被清空时，会从安装前快照恢复数据。
+exec bash "/var/apps/${TRIM_APPNAME:-neo4jgraph}/cmd/install_callback" "$@"
