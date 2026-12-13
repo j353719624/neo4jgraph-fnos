@@ -34,7 +34,7 @@
     "items": [
       {
         "type": "tips",
-        "helpText": "保存后应用会重启 Neo4j 使配置生效。neo4j 密码修改需通过 cypher-shell 执行 ALTER CURRENT USER SET PASSWORD FROM '旧密码' TO '新密码'，本页不提供密码变更。"
+        "helpText": "保存后应用会按新参数重写配置并重启 Neo4j。修改 bolt 端口后，WeKnora 等客户端的连接地址（NEO4J_URI）需要同步修改。neo4j 密码修改需通过 cypher-shell 执行 ALTER CURRENT USER SET PASSWORD FROM '旧密码' TO '新密码'，本页不提供密码变更。"
       }
     ]
   }
