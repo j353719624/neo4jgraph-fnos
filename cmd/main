@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# 功能：应用运行控制。start / stop / status。
+# 说明：Neo4j 以 neo4j 脚本（daemon 模式）启停；数据与运行目录在应用数据卷。
+set -euo pipefail
+
+APP_NAME="${TRIM_APPNAME:-neo4jgraph}"
+APPDEST="${TRIM_APPDEST:-/var/apps/${APP_NAME}/target}"
+PKGVAR="${TRIM_PKGVAR:-/vol2/@appdata/${APP_NAME}}"
+ENV_FILE="${TRIM_PKGETC:-/vol2/@appconf/${APP_NAME}}/neo4j.env"
+
+NEO4J_HOME="${APPDEST}/neo4j"
+JAVA_HOME="${NEO4J_HOME}/jre"
+NEO4J_SCRIPT="${NEO4J_HOME}/bin/neo4j"
+NEO4J_ADMIN="${NEO4J_HOME}/bin/neo4j-admin"
+
+CONF="${NEO4J_HOME}/conf/neo4j.conf"
+PID_FILE="${PKGVAR}/run/neo4j.pid"
+LOG_FILE="${PKGVAR}/logs/launcher.log"
+
+# fallback pkgvar 子目录（appcenter 注入 TRIM_* 前/手工调试）
+mkdir -p "$PKGVAR/run" "$PKGVAR/logs" "${PKGVAR}/data" 2>/dev/null || true
+
+load_env() {
+  set -a
+  [ -f "$ENV_FILE" ] && . "$ENV_FILE"
+  set +a
+}
+
+is_running() {
+  local pf="${PKGVAR}/run/neo4j.pid"
+  [[ -f "$pf" ]] || return 1
+  local pid
+  pid="$(head -n 1 "$pf" 2>/dev/null | tr -cd '0-9')"
+  [[ -n "$pid" ]] || return 1
+  [[ "$(cat "/proc/${pid}/comm" 2>/dev/null || true)" == "java" ]] || return 1
+  kill -0 "$pid" 2>/dev/null
+}
+
+wait_bolt() {
+  local port="${1:-7687}" i=0
+  while (( i < 90 )); do
+    (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null && return 0
+    sleep 2
+    i=$((i+1))
+  done
+  return 1
+}
+
+case "${1:-}" in
+  start)
+    load_env
+    if is_running; then
+      log_msg() { echo "$(date '+%F %T') - $1" >> "$LOG_FILE"; }
+      echo "already running"
+      exit 0
+    fi
+    mkdir -p "${PKGVAR}/run" "${PKGVAR}/logs" "${PKGVAR}/data" "${PKGVAR}/import"
+    JAVA_HOME="$JAVA_HOME" \
+    NEO4J_HOME="$NEO4J_HOME" \
+      nohup "$NEO4J_SCRIPT" start >> "$LOG_FILE" 2>&1 &
+    # neo4j start 自身会 fork；等待 bolt 端口就绪
+    PORT="${wizard_bolt_port:-7687}"
+    if wait_bolt "$PORT"; then
+      echo "neo4j started on bolt $PORT"
+      exit 0
+    fi
+    echo "neo4j failed to open bolt $PORT; see $LOG_FILE"
+    exit 1
+    ;;
+  stop)
+    load_env
+    if is_running; then
+      JAVA_HOME="$JAVA_HOME" NEO4J_HOME="$NEO4J_HOME" \
+        "$NEO4J_SCRIPT" stop >> "$LOG_FILE" 2>&1 || true
+    fi
+    rm -f "$PID_FILE" 2>/dev/null || true
+    echo "neo4j stopped"
+    ;;
+  status)
+    is_running && exit 0
+    exit 3
+    ;;
+  *)
+    exit 1
+    ;;
+esac
