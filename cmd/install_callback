@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# 功能：安装后初始化。解压发行包、生成托管配置、设初始密码、启动并冒烟。
+set -euo pipefail
+
+# 诊断陷阱：无论成败，把安装错误日志留一份到 /tmp（回滚删不掉）
+trap 'cp -f "${TRIM_TEMP_LOGFILE:-/dev/null}" /tmp/neo4jgraph-cb-err.log 2>/dev/null; cp -rf "${PKGVAR:-/nonexistent}/logs" /tmp/neo4jgraph-logs-capture 2>/dev/null' EXIT
+
+APP_NAME="${TRIM_APPNAME:-neo4jgraph}"
+APPDEST="${TRIM_APPDEST:-/var/apps/${APP_NAME}/target}"
+PKGVAR="${TRIM_PKGVAR:-/vol2/@appdata/${APP_NAME}}"
+PKGETC="${TRIM_PKGETC:-/vol2/@appconf/${APP_NAME}}"
+LOG_DIR="${PKGVAR}/logs"
+LOG_FILE="${LOG_DIR}/app.log"
+ERR_LOG="${LOG_DIR}/neo4j-admin.log"
+
+NEO4J_HOME="${APPDEST}/neo4j"
+JAVA_HOME="${NEO4J_HOME}/jre"
+
+APP_USER="${TRIM_USERNAME:-fnneo4j}"
+PORT="${wizard_bolt_port:-7687}"
+PASSWORD="${wizard_password:-}"
+HEAP_MB="${wizard_heap_mb:-1024}"
+PAGECACHE_MB="${wizard_pagecache_mb:-512}"
+
+log_msg() { mkdir -p "$LOG_DIR"; printf '%s - %s\n' "$(date '+%F %T')" "$1" >> "$LOG_FILE"; }
+fail() { log_msg "ERROR: $1"; printf '%s\n' "$1" > "${TRIM_TEMP_LOGFILE:-/dev/null}" 2>/dev/null || true; printf '%s\n' "$1" >&2; exit 1; }
+
+log_msg "install_callback: 开始初始化"
+
+echo "== 解压 Neo4j 发行包 =="
+if [ ! -x "$NEO4J_HOME/bin/neo4j" ]; then
+  TMP="${APPDEST}/.extract.$$"
+  rm -rf "$TMP"; mkdir -p "$TMP"
+  tar -xzf "${APPDEST}/neo4j.tar.gz" -C "$TMP"
+  SRC=$(find "$TMP" -maxdepth 1 -mindepth 1 -type d | head -1)
+  [ -x "$SRC/bin/neo4j" ] || fail "发行包内容不完整"
+  mv "$SRC" "$NEO4J_HOME"
+  rm -rf "$TMP"
+fi
+chmod +x "$NEO4J_HOME/bin/"* 2>/dev/null || true
+chmod +x "$NEO4J_HOME/jre/bin/"* 2>/dev/null || true
+
+mkdir -p "${PKGVAR}/data" "${PKGVAR}/logs" "${PKGVAR}/run" "${PKGVAR}/import" "$PKGETC" "${NEO4J_HOME}/conf"
+
+echo "== 生成托管配置 =="
+cat > "$NEO4J_HOME/conf/neo4j.conf" << EOF
+server.directories.data=${PKGVAR}/data
+server.directories.logs=${PKGVAR}/logs
+server.directories.run=${PKGVAR}/run
+server.directories.import=${PKGVAR}/import
+server.directories.plugins=${NEO4J_HOME}/plugins
+server.default_listen_address=127.0.0.1
+server.bolt.listen_address=127.0.0.1:${PORT}
+server.http.enabled=false
+server.memory.heap.max_size=${HEAP_MB}m
+server.memory.pagecache.size=${PAGECACHE_MB}m
+dbms.security.auth_enabled=true
+server.jvm.additional=-XX:+UseG1GC
+server.jvm.additional=-Djdk.tls.ephemeralDHKeySize=2048
+EOF
+chown -R "$APP_USER":"$APP_USER" "$NEO4J_HOME" "${PKGVAR}" 2>/dev/null || true
+
+echo "== 设置初始密码 =="
+if [ ! -f "${PKGVAR}/data/dbms/auth.ini" ] && [ ! -f "${PKGVAR}/data/dbms/auth.db" ]; then
+  env JAVA_HOME="$JAVA_HOME" \
+    "$NEO4J_HOME/bin/neo4j-admin" dbms set-initial-password "$PASSWORD" >> "$ERR_LOG" 2>&1 \
+    || log_msg "初始密码设置跳过（可能已设置过）"
+fi
+
+echo "== 启动 =="
+if ! bash "${APP_BASE:-/var/apps/${APP_NAME}}/cmd/main" start; then
+  fail "Neo4j 启动失败，请查看 ${LOG_FILE}"
+fi
+
+echo "== 冒烟：cypher 查询（bolt 就绪等待最多 40 秒） =="
+BOLT_OK=0
+for i in $(seq 1 20); do
+  sleep 2
+  if env JAVA_HOME="$JAVA_HOME" \
+    "$NEO4J_HOME/bin/cypher-shell" -a "bolt://127.0.0.1:${PORT}" -u neo4j -p "$PASSWORD" \
+    "RETURN 1 AS ok;" >> "$ERR_LOG" 2>&1; then
+    BOLT_OK=1
+    break
+  fi
+done
+if [ "$BOLT_OK" != "1" ]; then
+  fail "cypher 冒烟失败（40 秒内 bolt 未就绪）"
+fi
+
+log_msg "install_callback: 安装完成"
+echo "INSTALL-CALLBACK-DONE"
+exit 0
