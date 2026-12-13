@@ -1,0 +1,17 @@
+appname                    = neo4jgraph
+version                    = 2025.10.1
+display_name               = Neo4j 图数据库 (GraphRAG)
+desc                       = 基于 Neo4j 2025.10.1 社区版封装，自包含 JRE 与二进制，安装零联网下载。内置 APOC Core 与 GenAI 插件（WeKnora GraphRAG 实体/关系抽取依赖 apoc.merge 等），数据保存在应用数据卷，卸载默认保留。可作为 WeKnora 的图数据库底座，也可独立使用。
+source                     = thirdparty
+platform                   = x86
+maintainer                 = Lunn
+maintainer_url             = https://github.com/j353719624/neo4jgraph-fnos
+distributor                = Lunn
+distributor_url            = https://github.com/j353719624/neo4jgraph-fnos
+os_min_version             = 1.1.3100
+install_type               =
+ctl_stop                   = true
+checkport                  = true
+service_port               = ${wizard_bolt_port}
+disable_authorization_path = true
+changelog                  = 2025.10.1：Neo4j Community 2025.10.1 + Temurin JRE 21.0.9 自包含分发，内置 APOC Core 2025.10.1 与 GenAI 插件，bolt 端口/密码向导化，数据卷持久化。
