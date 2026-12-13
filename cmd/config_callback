@@ -1,3 +1,46 @@
 #!/usr/bin/env bash
-# config_callback：本应用暂无可在线变更的配置项（端口/内存通过重装向导调整）。
-exit 0
+# 功能：应用设置保存后生效。按设置页的值重写托管配置并重启 Neo4j；留空的项沿用已保存值。
+#       端口变化后 WeKnora 等客户端的连接地址（NEO4J_URI）需要同步修改。
+set -euo pipefail
+
+source "${TRIM_APPDEST:-/var/apps/neo4jgraph/target}/scripts/common.sh"
+
+OLD_PORT="$(env_get NEO4J_BOLT_PORT)"
+OLD_HEAP="$(env_get NEO4J_HEAP_MB)"
+OLD_CACHE="$(env_get NEO4J_PAGECACHE_MB)"
+
+NEO4J_BOLT_PORT="${wizard_bolt_port:-$OLD_PORT}"
+NEO4J_HEAP_MB="${wizard_heap_mb:-$OLD_HEAP}"
+NEO4J_PAGECACHE_MB="${wizard_pagecache_mb:-$OLD_CACHE}"
+NEO4J_BOLT_PORT="${NEO4J_BOLT_PORT:-7687}"
+NEO4J_HEAP_MB="${NEO4J_HEAP_MB:-1024}"
+NEO4J_PAGECACHE_MB="${NEO4J_PAGECACHE_MB:-512}"
+
+is_uint "$NEO4J_BOLT_PORT" && (( 10#${NEO4J_BOLT_PORT} >= 1024 && 10#${NEO4J_BOLT_PORT} <= 65535 )) \
+  || fail "bolt 端口必须是 1024-65535 的整数，当前值：${NEO4J_BOLT_PORT}"
+is_uint "$NEO4J_HEAP_MB" && (( 10#${NEO4J_HEAP_MB} >= 128 )) \
+  || fail "JVM 堆内存必须是不少于 128 的整数（MB），当前值：${NEO4J_HEAP_MB}"
+is_uint "$NEO4J_PAGECACHE_MB" && (( 10#${NEO4J_PAGECACHE_MB} >= 64 )) \
+  || fail "页缓存必须是不少于 64 的整数（MB），当前值：${NEO4J_PAGECACHE_MB}"
+
+# 新端口已被别的程序占着：不改配置，直接报错
+if [[ "$NEO4J_BOLT_PORT" != "$OLD_PORT" ]] && port_in_use; then
+    fail "bolt 端口 ${NEO4J_BOLT_PORT} 已被其他程序占用，设置未保存，请更换端口"
+fi
+
+if [[ "$NEO4J_BOLT_PORT" == "$OLD_PORT" && "$NEO4J_HEAP_MB" == "$OLD_HEAP" && "$NEO4J_PAGECACHE_MB" == "$OLD_CACHE" ]]; then
+    log_msg "config_callback: 设置未变化"
+    echo "CONFIG-CALLBACK-DONE"
+    exit 0
+fi
+
+# main 是独立进程，只认已保存的设置：先落盘再重启
+save_env "$NEO4J_BOLT_PORT" "$NEO4J_HEAP_MB" "$NEO4J_PAGECACHE_MB" ""
+write_conf "$NEO4J_BOLT_PORT" "$NEO4J_HEAP_MB" "$NEO4J_PAGECACHE_MB" true
+log_msg "config_callback: port=${NEO4J_BOLT_PORT} heap=${NEO4J_HEAP_MB}m pagecache=${NEO4J_PAGECACHE_MB}m"
+
+kill_server 90 || true
+bash "${APP_BASE}/cmd/main" start \
+  || fail "Neo4j 用新设置重启失败（bolt ${NEO4J_BOLT_PORT} 未就绪），请查看 ${PKGVAR}/logs/neo4j.log"
+
+echo "CONFIG-CALLBACK-DONE"
