@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 功能：应用设置保存后生效。按设置页的值重写托管配置并重启 Neo4j；留空的项沿用已保存值。
-#       端口变化后 WeKnora 等客户端的连接地址（NEO4J_URI）需要同步修改。
+#       端口变化后客户端的连接地址（bolt://127.0.0.1:端口）需要同步修改。
 set -euo pipefail
 
 source "${TRIM_APPDEST:-/var/apps/neo4jgraph/target}/scripts/common.sh"
