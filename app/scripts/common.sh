@@ -178,7 +178,7 @@ server.directories.logs=${PKGVAR}/logs
 server.directories.run=${PKGVAR}/run
 server.directories.import=${PKGVAR}/import
 server.directories.plugins=${NEO4J_HOME}/plugins
-# 仅监听本机；HTTP 管理口关闭（7474 常被其他服务占用，WeKnora 只走 bolt）
+# 仅监听本机；HTTP 管理口关闭（7474 常被其他服务占用）
 server.default_listen_address=127.0.0.1
 server.bolt.listen_address=127.0.0.1:${port}
 server.http.enabled=false
