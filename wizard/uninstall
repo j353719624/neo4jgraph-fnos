@@ -1,16 +1,32 @@
 [
   {
-    "stepTitle": "卸载选项",
+    "stepTitle": "确认卸载",
     "items": [
       {
-        "type": "switch",
-        "field": "wizard_remove_data",
-        "label": "同时删除图数据",
-        "initValue": "false"
+        "type": "radio",
+        "field": "wizard_keep_data",
+        "label": "数据保留选项",
+        "initValue": "keep",
+        "options": [
+          {
+            "label": "保留数据（推荐）- 将来重新安装时可恢复",
+            "value": "keep"
+          },
+          {
+            "label": "删除所有数据 - 此操作不可恢复！",
+            "value": "delete"
+          }
+        ],
+        "rules": [
+          {
+            "required": true,
+            "message": "请选择数据处理方式"
+          }
+        ]
       },
       {
         "type": "tips",
-        "helpText": "不勾选时图数据库文件保留在应用数据卷，重新安装后可继续使用；勾选后图数据将被永久删除且无法恢复。WeKnora 的 GraphRAG 依赖本图数据库，删除后需重新触发全量构建。注意：保留数据后重装时，请确保安装成功；安装失败会被飞牛回滚并清空数据卷（应用会在安装前自动在共享目录 neo4jgraph/backup 留一份快照用于恢复）。"
+        "helpText": "警告：选择删除数据后，图数据将永久丢失，无法恢复——WeKnora 的 GraphRAG 依赖本图数据库，删除后需要重新触发全量构建。卸载前会自动停止 Neo4j（完成落盘）并确认进程退出。"
       }
     ]
   }
