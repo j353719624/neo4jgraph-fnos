@@ -1,12 +1,22 @@
 #!/usr/bin/env bash
-# 功能：卸载后清理。仅当向导勾选“删除数据”时删除图数据。
+# 功能：卸载后清理。仅当卸载向导选择“删除所有数据”时删除图数据。
+#       数据保留选项是单选 wizard_keep_data（keep/delete，默认 keep）；
+#       兼容历史开关字段 wizard_remove_data=true。
 set -uo pipefail
 APP_NAME="${TRIM_APPNAME:-neo4jgraph}"
 PKGVAR="${TRIM_PKGVAR:-/vol2/@appdata/${APP_NAME}}"
-remove_data="$(printf '%s' "${wizard_remove_data:-false}" | tr 'A-Z' 'a-z')"
+lower() { printf '%s' "$1" | tr 'A-Z' 'a-z'; }
+
+remove_data="false"
+case "$(lower "${wizard_keep_data:-keep}")" in
+  delete|remove) remove_data="true" ;;
+esac
+case "$(lower "${wizard_remove_data:-false}")" in
+  true|1|yes|on) remove_data="true" ;;
+esac
 
 case "$remove_data" in
-  true|1|yes|on)
+  true)
     rm -rf "${PKGVAR}/data" "${PKGVAR}/logs" "${PKGVAR}/run" "${PKGVAR}/import"
     echo "uninstall_callback: 图数据已删除"
     ;;
