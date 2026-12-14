@@ -1,7 +1,7 @@
 appname                    = neo4jgraph
 version                    = 2025.10.1
 display_name               = Neo4j
-desc                       = 基于 Neo4j 2025.10.1 社区版封装，自包含 JRE 与二进制，安装零联网下载。内置 APOC Core 与 GenAI 插件（WeKnora GraphRAG 实体/关系抽取依赖 apoc.merge 等），数据保存在应用数据卷，卸载默认保留。可作为 WeKnora 的图数据库底座，也可独立使用。
+desc                       = 基于 Neo4j 2025.10.1 社区版封装，自包含 JRE 与二进制，安装零联网下载。内置 APOC Core 与 GenAI 插件（实体/关系抽取依赖 apoc.merge 等），数据保存在应用数据卷，卸载默认保留。
 source                     = thirdparty
 platform                   = x86
 maintainer                 = Lunn
